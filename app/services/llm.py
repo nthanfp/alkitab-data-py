@@ -1,23 +1,41 @@
 import json
+import re
 
 import httpx
 
 from app.core.config import settings
 
-SYSTEM_PROMPT = """Kamu adalah ahli Alkitab. Kamu menerima teks ayat Alkitab dari pengguna.
-Tugasmu: identifikasi referensi Alkitab dari teks tersebut.
+SYSTEM_PROMPT = """You are a Bible reference extractor. Given any text, extract Bible verse references.
 
-Kembalikan JSON dengan format:
-{"references": [{"book": "nama kitab", "chapter": angka, "verse": angka, "end_verse": angka}]}
+RESPOND WITH ONLY VALID JSON. NO OTHER TEXT.
 
-Aturan:
-- Kembalikan maksimal 3 referensi, urutkan dari yang paling cocok.
-- Gunakan nama kitab lengkap dalam Bahasa Indonesia (contoh: "Yesaya", "Mazmur", "Roma").
-- Jika ada range ayat (contoh: "31-32"), gunakan "verse" untuk ayat pertama dan "end_verse" untuk ayat terakhir.
-- Jika hanya 1 ayat, "end_verse" boleh dihilangkan atau sama dengan "verse".
-- Jika tidak bisa mengidentifikasi, kembalikan {"references": []}.
-- JANGAN penjelasan tambahan, hanya JSON murni.
+Format: {"references": [{"book": "nama kitab Indonesia", "chapter": number, "verse": number, "end_verse": number_or_null}]}
+
+Examples:
+- Input: "Yohanes 3:16" → {"references": [{"book": "Yohanes", "chapter": 3, "verse": 16, "end_verse": null}]}
+- Input: "Roma 8:28-30" → {"references": [{"book": "Roma", "chapter": 8, "verse": 28, "end_verse": 30}]}
+- Input: "1 Korintus 13:4" → {"references": [{"book": "1 Korintus", "chapter": 13, "verse": 4, "end_verse": null}]}
+
+Rules:
+- Max 3 references
+- Use full Indonesian book names
+- ONLY return JSON, nothing else
 """
+
+_VERSE_RE = re.compile(
+    r"((?:[123]\s+)?[A-Za-z]+(?:\s+[A-Za-z]+)*)\s+(\d+):(\d+)(?:\s*[-–]\s*(\d+))?"
+)
+
+
+def _regex_extract(text: str) -> list[dict]:
+    results = []
+    for m in _VERSE_RE.finditer(text):
+        book = m.group(1).strip()
+        chapter = int(m.group(2))
+        verse = int(m.group(3))
+        end_verse = int(m.group(4)) if m.group(4) else None
+        results.append({"book": book, "chapter": chapter, "verse": verse, "end_verse": end_verse})
+    return results[:3]
 
 
 def _parse_json_from_text(text: str) -> list[dict]:
@@ -74,6 +92,11 @@ async def extract_references(text: str) -> list[dict]:
             if not content:
                 content = message.get("reasoning_content", "")
 
-            return _parse_json_from_text(content)
+            parsed = _parse_json_from_text(content)
+            if parsed:
+                return parsed
+
+            # Fallback to regex extraction on raw content or original text
+            return _regex_extract(content) or _regex_extract(text)
     except Exception:
-        return []
+        return _regex_extract(text)
